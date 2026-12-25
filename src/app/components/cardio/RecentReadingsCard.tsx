@@ -43,12 +43,11 @@ function getReadingInsight(r: CardioReading, age: number = 35): string {
   const parts: string[] = [];
 
   if (r.bpm > 0) {
-    if (r.activity?.toLowerCase().includes('resting') || r.bpm < 100) {
+    if (r.restingHr > 0 && age >= 18) {
       const hrClass = classifyRestingHr(r.bpm);
       parts.push(`Resting HR is ${hrClass.band.toLowerCase()}`);
     } else {
-      const zone = r.bpm < 100 ? 'Resting' : r.bpm < 120 ? 'Light' : r.bpm < 145 ? 'Moderate' : 'Vigorous';
-      parts.push(`HR is in the ${zone.toLowerCase()} zone (${r.bpm} bpm)`);
+      parts.push(`Recorded pulse: ${r.bpm} bpm`);
     }
   }
 
@@ -148,7 +147,7 @@ export function RecentReadingsCard({ readings, mounted = true, onEdit, onDelete,
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '7px' }}>
                     {durationVal && <Chip label="Time" value={`${durationVal} min`} color="#fbbf24" />}
-                    <Chip label="HR" value={`${r.restingHr || r.bpm} bpm`} color="#ef4444" />
+                    <Chip label="HR" value={r.bpm ? `${r.bpm} bpm` : '—'} color="#ef4444" />
                     {r.systolic > 0 && <Chip label="BP" value={`${r.systolic}/${r.diastolic}`} color="#a78bfa" />}
                     {r.spo2 > 0 && <Chip label="SpO₂" value={`${r.spo2}%`} color="#38bdf8" />}
                     {r.hrv > 0 && <Chip label="HRV" value={`${r.hrv}ms`} color="#22c55e" />}

@@ -1,3 +1,4 @@
+import { PulseCheck } from '../components/cardio/PulseCheck';
 import { useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { useNavigate } from 'react-router';
 import { Sidebar } from '../components/Sidebar';
@@ -31,45 +32,13 @@ const streakImg = '/assets/streak.png';
 
 const MemoSidebar = memo(Sidebar);
 
-/** Healthy fallback metrics used until the user logs a real reading. */
-const DEFAULTS: CardioMetrics = { bpm: 76, restingHr: 72, systolic: 118, diastolic: 76, spo2: 98, hrv: 65, recovery: 78 };
-
-function mergeMetrics(r: CardioReading | null): CardioMetrics {
-  if (!r) return DEFAULTS;
-  return {
-    bpm:       r.bpm       || DEFAULTS.bpm,
-    restingHr: r.restingHr || r.bpm || DEFAULTS.restingHr,
-    systolic:  r.systolic  || DEFAULTS.systolic,
-    diastolic: r.diastolic || DEFAULTS.diastolic,
-    spo2:      r.spo2       || DEFAULTS.spo2,
-    hrv:       r.hrv        || DEFAULTS.hrv,
-    recovery:  r.recovery   || DEFAULTS.recovery,
-  };
-}
+const EMPTY: CardioMetrics = { bpm: 0, restingHr: 0, systolic: 0, diastolic: 0, spo2: 0, hrv: 0, recovery: 0 };
 
 function hrZone(bpm: number) {
   if (bpm < 70) return 'Resting';
   if (bpm < 85) return 'Light';
   if (bpm < 100) return 'Moderate';
   return 'Cardio';
-}
-
-function ECGLine({ color = '#ef4444', width = 360, height = 52 }: { color?: string; width?: number; height?: number }) {
-  const id = `ecg-${color.replace('#', '')}`;
-  const path = `M0,${height * 0.5} L${width * 0.12},${height * 0.5} L${width * 0.17},${height * 0.5} L${width * 0.2},${height * 0.18} L${width * 0.23},${height * 0.82} L${width * 0.27},${height * 0.08} L${width * 0.31},${height * 0.5} L${width * 0.36},${height * 0.5} L${width * 0.42},${height * 0.38} L${width * 0.46},${height * 0.62} L${width * 0.5},${height * 0.5} L${width * 0.62},${height * 0.5} L${width * 0.67},${height * 0.5} L${width * 0.7},${height * 0.18} L${width * 0.73},${height * 0.82} L${width * 0.77},${height * 0.08} L${width * 0.81},${height * 0.5} L${width * 0.86},${height * 0.5} L${width * 0.92},${height * 0.38} L${width * 0.96},${height * 0.62} L${width},${height * 0.5}`;
-  return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ overflow: 'visible', maxWidth: '100%' }}>
-      <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor={color} stopOpacity="0" />
-          <stop offset="40%" stopColor={color} stopOpacity="1" />
-          <stop offset="100%" stopColor={color} stopOpacity="0.7" />
-        </linearGradient>
-      </defs>
-      <path d={path} fill="none" stroke={`url(#${id})`} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-        style={{ strokeDasharray: 800, strokeDashoffset: 800, animation: 'ecgDraw 2s ease forwards infinite' }} />
-    </svg>
-  );
 }
 
 function CircularGauge({ value, max, label, color, size = 100 }: { value: number; max: number; label: string; color: string; size?: number }) {
@@ -84,7 +53,7 @@ function CircularGauge({ value, max, label, color, size = 100 }: { value: number
           style={{ strokeDasharray: circ, strokeDashoffset: circ - dash, transition: 'stroke-dashoffset 1.2s cubic-bezier(.4,0,.2,1)', filter: `drop-shadow(0 0 6px ${color})` }} />
       </svg>
       <div style={{ textAlign: 'center', zIndex: 1 }}>
-        <div style={{ fontSize: '22px', fontWeight: 800, color: '#fff', lineHeight: 1 }}>{value}</div>
+        <div style={{ fontSize: '22px', fontWeight: 800, color: '#fff', lineHeight: 1 }}>{value || '—'}</div>
         <div style={{ fontSize: '10px', color: 'rgba(180,210,255,0.55)', marginTop: '2px', letterSpacing: '0.05em' }}>{label}</div>
       </div>
     </div>
@@ -114,35 +83,21 @@ export function HeartPage() {
   const wearable = useStravaHeart();
 
   /* ── Derived intelligence (real data → explainable engine) ─────── */
-  const metrics = useMemo(() => mergeMetrics(reading), [reading]);
+  const metrics = reading ?? EMPTY;
+  const complete = metrics.restingHr > 0 && metrics.systolic > 0 && metrics.diastolic > 0 &&
+    metrics.spo2 > 0 && metrics.hrv > 0 && profile.age >= 18;
   const profileLite = useMemo(() => ({ age: profile.age, gender: profile.gender, bmi: profile.bmi }), [profile.age, profile.gender, profile.bmi]);
   const risk    = useMemo(() => computeRiskScore(metrics, profileLite), [metrics, profileLite]);
   const trends  = useMemo(() => analyzeTrends(readings), [readings]);
   const summary = useMemo(() => generateSummary(metrics, profileLite, risk, trends), [metrics, profileLite, risk, trends]);
   const recs    = useMemo(() => generateRecommendations(metrics, profileLite, risk, trends), [metrics, profileLite, risk, trends]);
-  const alerts  = useMemo(() => detectAlerts(metrics), [metrics]);
+  const alerts  = useMemo(() => detectAlerts(metrics, profile.age), [metrics, profile.age]);
   const streak  = useMemo(() => computeStreak(readings), [readings]);
 
-  /* ── Live BPM monitor (visual; seeded from real reading) ───────── */
-  const [liveBpm, setLiveBpm] = useState(DEFAULTS.bpm);
-  const [bpmKey, setBpmKey]   = useState(0);
-  const zone = hrZone(liveBpm);
-  const zoneColor = zone === 'Resting' ? '#38bdf8' : zone === 'Light' ? '#22c55e' : zone === 'Moderate' ? '#f59e0b' : '#ef4444';
-
+  const displayBpm = metrics.bpm || '—';
+  const zone = !metrics.bpm ? 'No pulse logged' : metrics.restingHr ? 'Resting' : 'Activity';
+  const zoneColor = alerts.some(a => a.id.startsWith('hr-')) ? '#fca5a5' : '#93c5fd';
   useEffect(() => { setMounted(true); }, []);
-  useEffect(() => { setLiveBpm(metrics.bpm); }, [metrics.bpm]);
-
-  useEffect(() => {
-    const base = metrics.restingHr || metrics.bpm;
-    const interval = setInterval(() => {
-      setLiveBpm(prev => {
-        const next = prev + Math.floor(Math.random() * 5) - 2;
-        return Math.max(Math.max(50, base - 12), Math.min(base + 22, next));
-      });
-      setBpmKey(k => k + 1);
-    }, 1800);
-    return () => clearInterval(interval);
-  }, [metrics.restingHr, metrics.bpm]);
 
   /* ── Load real data ────────────────────────────────────────────── */
   const loadData = useCallback(async () => {
@@ -155,7 +110,7 @@ export function HeartPage() {
       setReading(latest);
       setReadings(recentDocs.map(docToReading));
     } catch (err) {
-      console.error('❌ Heart load error (using defaults):', err);
+      console.error('❌ Heart load error (no new readings):', err);
     }
   }, []);
   useEffect(() => { loadData(); }, [loadData]);
@@ -179,7 +134,7 @@ export function HeartPage() {
     return {
       activity:    matchedOption,
       durationMin,
-      restingHr:   r.restingHr || undefined,
+      restingHr:   r.bpm || undefined,
       systolic:    r.systolic  || undefined,
       diastolic:   r.diastolic || undefined,
       spo2:        r.spo2      || undefined,
@@ -192,16 +147,12 @@ export function HeartPage() {
     setSaving(true);
     try {
       const userId = await getCurrentUserId();
-      const hr = data.restingHr ?? metrics.bpm;
-      // Recovery: derive from HRV + resting HR when given (readiness-style),
-      // else fall back to a workout-intensity estimate.
-      const recovery =
-        data.hrv != null || data.restingHr != null
-          ? estimateRecovery(data.hrv ?? metrics.hrv, data.restingHr ?? metrics.restingHr)
-          : data.intensity != null ? Math.max(40, 100 - data.intensity * 5) : undefined;
+      const hr = data.restingHr ?? 0;
+      const restingHr = data.activity === 'Resting' ? hr : 0;
+      const recovery = data.hrv && restingHr ? estimateRecovery(data.hrv, restingHr) : undefined;
       const durationStr = data.durationMin ? ` (${data.durationMin} min)` : '';
       const payload = {
-        bpm: hr, zone: hrZone(hr), restingHr: data.restingHr,
+        bpm: hr, zone: !hr ? 'Unknown' : restingHr ? 'Resting' : hrZone(hr), restingHr,
         systolic: data.systolic, diastolic: data.diastolic, spo2: data.spo2,
         hrv: data.hrv, recovery,
         activity: data.activity ? `${data.activity}${durationStr}` : undefined,
@@ -216,21 +167,21 @@ export function HeartPage() {
         toast.success('Reading logged!');
       }
       closeLog();
-      await loadData();
-
-      const checked = mergeMetrics({
-        ts: '', bpm: hr, restingHr: data.restingHr ?? hr,
-        systolic: data.systolic ?? 0, diastolic: data.diastolic ?? 0,
+      const checked = {
+        bpm: hr, restingHr, systolic: data.systolic ?? 0, diastolic: data.diastolic ?? 0,
         spo2: data.spo2 ?? 0, hrv: data.hrv ?? 0, recovery: 0,
-      });
-      detectAlerts(checked).forEach(a => {
+      };
+      detectAlerts(checked, profile.age).forEach(a => {
         const fn = a.severity === 'critical' ? toast.error : a.severity === 'warning' ? toast.warning : toast.info;
         fn(`${a.title}: ${a.message}`);
         addNotification(`Heart alert — ${a.title}: ${a.message}`);
       });
+      await loadData();
+      return true;
     } catch (err) {
       console.error('❌ Save heart error:', err);
-      toast.error('Failed to save. Check console.');
+      toast.error('Failed to save. Please try again.');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -258,23 +209,11 @@ export function HeartPage() {
         
         // Loop and save each synced activity as a cardiovascular log
         for (const sample of samples) {
-          // Generate realistic extended vitals associated with the activity type
-          const hrv = 45 + Math.floor(Math.random() * 20);
-          const spo2 = 95 + Math.floor(Math.random() * 5);
-          const systolic = 115 + Math.floor(Math.random() * 15);
-          const diastolic = 75 + Math.floor(Math.random() * 10);
-          const recovery = 50 + Math.floor(Math.random() * 45);
-          
           const durationStr = sample.elapsedMin ? ` (${sample.elapsedMin} min)` : '';
           await saveHeartLog(userId, {
             bpm: sample.avgHr,
             zone: hrZone(sample.avgHr),
-            restingHr: sample.avgHr > 100 ? undefined : sample.avgHr,
-            systolic,
-            diastolic,
-            spo2,
-            hrv,
-            recovery,
+            ts: sample.start,
             activity: `${sample.sport}: ${sample.name}${durationStr}`,
             notes: `Synced from wearable. Max HR: ${sample.maxHr} bpm.`
           });
@@ -292,15 +231,20 @@ export function HeartPage() {
   };
 
   /* ── Live, explainable chat responses ──────────────────────────── */
-  const chatResponses = useMemo(
-    () => buildHeartChatResponses({ ...metrics, zone }, { risk, summary, recs, trends }),
-    [metrics, zone, risk, summary, recs, trends]
-  );
+  const pulseAlert = alerts.find(a => a.id.startsWith('hr-'));
+  const pulseText = pulseAlert?.message ?? (metrics.bpm
+    ? `Last logged pulse · ${metrics.bpm} bpm (${zone.toLowerCase()}).`
+    : 'Use Check pulse to count your resting pulse without a wearable.');
+  const chatResponses = useMemo(() => ({
+    ...(complete ? buildHeartChatResponses(metrics, { risk, summary, recs, trends }) : {}),
+    'heart rate': pulseText, bpm: pulseText, pulse: pulseText, zone: pulseText,
+    'heart rate zone': pulseText, 'resting heart rate': pulseText,
+  }), [complete, metrics, risk, summary, recs, trends, pulseText]);
 
   const statCards = [
     { label: 'HRV',            value: metrics.hrv,                          unit: 'ms',   color: '#22c55e', desc: 'Heart Rate Variability' },
     { label: 'SpO₂',           value: metrics.spo2,                         unit: '%',    color: '#38bdf8', desc: 'Oxygen Saturation' },
-    { label: 'Blood Pressure', value: `${metrics.systolic}/${metrics.diastolic}`, unit: 'mmHg', color: '#a78bfa', desc: 'Systolic / Diastolic' },
+    { label: 'Blood Pressure', value: metrics.systolic && metrics.diastolic ? `${metrics.systolic}/${metrics.diastolic}` : '—', unit: 'mmHg', color: '#a78bfa', desc: 'Systolic / Diastolic' },
     { label: 'Recovery',       value: metrics.recovery,                     unit: '%',    color: '#f59e0b', desc: 'Recovery Score' },
   ];
 
@@ -331,13 +275,12 @@ export function HeartPage() {
           <div style={{ background: 'rgba(8,20,50,0.7)', backdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(100,180,255,0.12)', padding: isMobile ? '16px 18px' : '18px 32px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', animation: 'fadeIn 0.4s ease' }}>
             <div>
               <h1 style={{ color: '#e0f0ff', fontWeight: 800, fontSize: '22px', margin: 0, letterSpacing: '-0.3px' }}>Cardiovascular Monitor</h1>
-              <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '13px', margin: '2px 0 0' }}>Real-time tracking · explainable AI insights</p>
+              <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '13px', margin: '2px 0 0' }}>Logged readings · resting pulse checks</p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              {/* Wearable sync chip */}
-              <button
-                onClick={handleWearableSync}
-                title={LOCAL_MODE ? 'Simulated wearable sync (local mode)' : wearable.error ?? 'Sync heart rate from Strava'}
+              {!LOCAL_MODE && <button
+                disabled={wearable.loading} onClick={handleWearableSync}
+                title={wearable.error ?? 'Sync heart rate from Strava'}
                 style={{ display: 'flex', alignItems: 'center', gap: '7px', padding: '7px 13px', borderRadius: '20px', fontSize: '12px', fontWeight: 700, cursor: 'pointer',
                   background: wearable.isConnected ? 'rgba(34,197,94,0.15)' : 'rgba(255,255,255,0.05)',
                   border: `1px solid ${wearable.isConnected ? 'rgba(34,197,94,0.45)' : 'rgba(100,180,255,0.2)'}`,
@@ -347,14 +290,14 @@ export function HeartPage() {
                   : wearable.isConnected && wearable.avgHr > 0 ? `Avg ${wearable.avgHr} · Max ${wearable.maxHr} bpm`
                   : wearable.isConnected ? 'Wearable · no HR today'
                   : 'Sync Wearable'}
-              </button>
+              </button>}
 
               <div style={{ padding: '6px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 700, background: `${zoneColor}22`, border: `1px solid ${zoneColor}55`, color: zoneColor, letterSpacing: '0.05em', textTransform: 'uppercase', transition: 'all 0.5s' }}>
-                {zone} Zone
+                {zone}
               </div>
               <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#22c55e', boxShadow: '0 0 8px #22c55e', animation: 'ringPulse 1.5s ease-out infinite' }} />
 
-              <button className="report-btn" onClick={() => setShowReport(true)}
+              <button disabled={!complete} title={complete ? undefined : "Requires an adult profile and a complete resting reading"} className="report-btn" onClick={() => setShowReport(true)}
                 style={{ background: 'linear-gradient(135deg,#6366f1,#0ea5e9)', border: 'none', borderRadius: '12px', padding: '10px 18px', color: '#fff', fontWeight: 700, fontSize: '13px', cursor: 'pointer', boxShadow: '0 4px 16px rgba(99,102,241,0.3)', transition: 'all .2s' }}>
                 Weekly Report
               </button>
@@ -371,7 +314,7 @@ export function HeartPage() {
               {alerts.map(a => {
                 const s = ALERT_STYLE[a.severity];
                 return (
-                  <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: '11px', background: s.bg, border: `1px solid ${s.border}`, borderRadius: '12px', padding: '11px 16px', animation: 'fadeIn 0.4s ease' }}>
+                  <div role="alert" key={a.id} style={{ display: 'flex', alignItems: 'center', gap: '11px', background: s.bg, border: `1px solid ${s.border}`, borderRadius: '12px', padding: '11px 16px', animation: 'fadeIn 0.4s ease' }}>
                     <span style={{ fontSize: '16px' }}>{s.icon}</span>
                     <div>
                       <span style={{ color: s.color, fontWeight: 700, fontSize: '13px' }}>{a.title}</span>
@@ -386,21 +329,21 @@ export function HeartPage() {
           {/* Main Grid */}
           <div style={{ padding: isMobile ? '16px' : '20px 28px', display: 'grid', gridTemplateColumns: isMobile ? '1fr' : isTablet ? '1fr 1fr' : '1.05fr 1.2fr 340px', gap: '18px', minHeight: 'calc(100vh - 73px)', alignItems: 'start' }}>
 
-            {/* LEFT — live vitals */}
+            {/* LEFT — logged vitals */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* BPM Hero */}
               <div className="metric-card" style={{ background: 'rgba(8,20,50,0.75)', backdropFilter: 'blur(20px)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: '20px', padding: '26px', position: 'relative', overflow: 'hidden', animation: mounted ? 'fadeUp 0.5s ease 0.1s both' : 'none' }}>
                 <div style={{ position: 'absolute', top: '-40px', right: '-40px', width: '180px', height: '180px', borderRadius: '50%', background: 'rgba(239,68,68,0.08)', filter: 'blur(40px)', pointerEvents: 'none' }} />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '12px', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', margin: '0 0 6px' }}>Heart Rate · Live</p>
+                    <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '12px', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', margin: '0 0 6px' }}>Heart rate · Last logged</p>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-                      <span key={bpmKey} style={{ fontSize: '60px', fontWeight: 900, color: '#fff', lineHeight: 1, display: 'inline-block', animation: 'bpmPop 0.35s ease' }}>{liveBpm}</span>
+                      <span key={reading?.ts} style={{ fontSize: '60px', fontWeight: 900, color: '#fff', lineHeight: 1, display: 'inline-block', animation: 'bpmPop 0.35s ease' }}>{displayBpm}</span>
                       <span style={{ fontSize: '18px', color: 'rgba(180,210,255,0.5)', fontWeight: 500 }}>bpm</span>
                     </div>
                     <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <div style={{ width: 8, height: 8, borderRadius: '50%', background: zoneColor, boxShadow: `0 0 6px ${zoneColor}`, transition: 'background 0.5s' }} />
-                      <span style={{ color: 'rgba(180,210,255,0.6)', fontSize: '13px' }}>{zone} · resting {metrics.restingHr} bpm</span>
+                      <span style={{ color: 'rgba(180,210,255,0.6)', fontSize: '13px' }}>{reading && metrics.bpm ? `${zone} · ${fmtWhen(reading.ts)}` : 'No pulse in latest reading'}</span>
                     </div>
                   </div>
                   <div style={{ position: 'relative', width: 64, height: 64, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -410,7 +353,9 @@ export function HeartPage() {
                     </div>
                   </div>
                 </div>
-                <div style={{ marginTop: '18px' }}><ECGLine /></div>
+                <PulseCheck age={profile.age} saving={saving} onSave={bpm =>
+                  handleSubmit({ activity: 'Resting', restingHr: bpm, notes: 'Manual pulse count over 60 seconds' })
+                } />
               </div>
 
               {/* Stats row */}
@@ -419,7 +364,7 @@ export function HeartPage() {
                   <div key={stat.label} className="metric-card" style={{ background: 'rgba(8,20,50,0.75)', backdropFilter: 'blur(20px)', border: `1px solid ${stat.color}22`, borderRadius: '16px', padding: '16px 18px', animation: mounted ? `fadeUp 0.5s ease ${0.15 + i * 0.07}s both` : 'none' }}>
                     <p style={{ color: 'rgba(180,210,255,0.45)', fontSize: '11px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', margin: '0 0 6px' }}>{stat.label}</p>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
-                      <span style={{ fontSize: '26px', fontWeight: 800, color: '#fff', lineHeight: 1 }}>{stat.value}</span>
+                      <span style={{ fontSize: '26px', fontWeight: 800, color: '#fff', lineHeight: 1 }}>{stat.value || '—'}</span>
                       <span style={{ fontSize: '13px', color: stat.color, fontWeight: 600 }}>{stat.unit}</span>
                     </div>
                     <p style={{ color: 'rgba(180,210,255,0.35)', fontSize: '11px', margin: '4px 0 0' }}>{stat.desc}</p>
@@ -433,14 +378,14 @@ export function HeartPage() {
                   <img src={heartImg} alt="Heart" style={{ width: '120px', height: '120px', objectFit: 'contain', animation: 'heartPulse 1.8s ease-in-out infinite', filter: 'drop-shadow(0 0 28px rgba(239,68,68,0.55))' }} />
                   <div style={{ textAlign: 'center' }}>
                     <p style={{ color: '#e0f0ff', fontWeight: 700, fontSize: '14px', margin: '0 0 4px' }}>Heart</p>
-                    <p style={{ color: 'rgba(180,210,255,0.4)', fontSize: '11px', margin: 0 }}>{liveBpm} bpm</p>
+                    <p style={{ color: 'rgba(180,210,255,0.4)', fontSize: '11px', margin: 0 }}>{displayBpm} bpm</p>
                   </div>
                 </div>
                 <div className="organ-card" style={{ background: 'rgba(8,20,50,0.75)', backdropFilter: 'blur(20px)', border: '1px solid rgba(96,165,250,0.25)', borderRadius: '20px', padding: '20px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px', animation: mounted ? 'fadeUp 0.5s ease 0.25s both' : 'none', position: 'relative', overflow: 'hidden' }}>
                   <img src={lungsImg} alt="Lungs" style={{ width: '120px', height: '120px', objectFit: 'contain', animation: 'lungBreath 3.5s ease-in-out infinite', filter: 'drop-shadow(0 0 24px rgba(96,165,250,0.5))' }} />
                   <div style={{ textAlign: 'center' }}>
                     <p style={{ color: '#e0f0ff', fontWeight: 700, fontSize: '14px', margin: '0 0 4px' }}>Lungs</p>
-                    <p style={{ color: 'rgba(180,210,255,0.4)', fontSize: '11px', margin: 0 }}>SpO₂ {metrics.spo2}%</p>
+                    <p style={{ color: 'rgba(180,210,255,0.4)', fontSize: '11px', margin: 0 }}>SpO₂ {metrics.spo2 || "—"}%</p>
                   </div>
                 </div>
               </div>
@@ -470,11 +415,18 @@ export function HeartPage() {
 
             {/* CENTER — intelligence */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <AIHealthSummaryCard summary={summary} mounted={mounted} />
-              <RiskScoreCard risk={risk} mounted={mounted} />
+              {complete ? <>
+                <AIHealthSummaryCard summary={summary} mounted={mounted} />
+                <RiskScoreCard risk={risk} mounted={mounted} />
+              </> : (
+                <p style={{ color: '#bfdbfe', padding: 16, background: '#102043', borderRadius: 16 }}>
+                  For an adult health summary and weekly report, log resting pulse, blood pressure, SpO₂ and HRV together.
+                  You can check your pulse on its own.
+                </p>
+              )}
               <TrendAnalysisCard trends={trends} mounted={mounted} />
               <RecentReadingsCard readings={readings} mounted={mounted} onEdit={openEdit} onDelete={handleDelete} onViewAll={() => setShowAllModal(true)} age={profile.age} />
-              <RecommendationsCard recs={recs} mounted={mounted} />
+              {complete && <RecommendationsCard recs={recs} mounted={mounted} />}
 
               {/* Reset & Relax banner */}
               <div style={{ background: 'linear-gradient(135deg, rgba(99,102,241,0.32) 0%, rgba(14,165,233,0.32) 100%)', backdropFilter: 'blur(20px)', border: '1px solid rgba(99,102,241,0.4)', borderRadius: '18px', padding: '20px 22px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', animation: mounted ? 'fadeUp 0.5s ease 0.4s both' : 'none' }}>
@@ -495,8 +447,7 @@ export function HeartPage() {
                 title="Cardiac AI"
                 moduleKey="heart"
                 responses={chatResponses}
-                defaultResponse="I can give you a health summary, your risk score, trend analysis, or personalised recommendations. Try asking for a 'summary' or your 'risk'."
-                autoMessages={[{ text: `${summary.headline}. Your risk score is ${risk.score}/100 (${risk.band}). Ask me for a summary or recommendations.`, delay: 1400 }]}
+                defaultResponse={complete ? 'Ask about your summary, risk or trends.' : 'Log a full resting reading for detailed insights. ' + pulseText}
               />
             </div>
           </div>
@@ -505,16 +456,16 @@ export function HeartPage() {
 
       <LogReadingModal
         key={editing ? `edit-${editing.id}` : `new-${showLog}`}
-        open={showLog} saving={saving}
+        open={showLog} saving={saving} age={profile.age}
         mode={editing ? 'edit' : 'create'}
         initial={editing ? readingToFormData(editing) : undefined}
         onClose={closeLog} onSubmit={handleSubmit}
       />
-      <WeeklyReportModal
+      {complete && <WeeklyReportModal
         open={showReport} onClose={() => setShowReport(false)}
         userName={profile.name} metrics={metrics} risk={risk} summary={summary}
         recs={recs} trends={trends} readingCount={readings.length}
-      />
+      />}
 
       {showAllModal && (
         <div 
@@ -612,7 +563,7 @@ export function HeartPage() {
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '7px' }}>
                         {durationVal && <Chip label="Time" value={`${durationVal} min`} color="#fbbf24" />}
-                        <Chip label="HR" value={`${r.restingHr || r.bpm} bpm`} color="#ef4444" />
+                        <Chip label="HR" value={r.bpm ? `${r.bpm} bpm` : '—'} color="#ef4444" />
                         {r.systolic > 0 && <Chip label="BP" value={`${r.systolic}/${r.diastolic}`} color="#a78bfa" />}
                         {r.spo2 > 0 && <Chip label="SpO₂" value={`${r.spo2}%`} color="#38bdf8" />}
                         {r.hrv > 0 && <Chip label="HRV" value={`${r.hrv}ms`} color="#22c55e" />}

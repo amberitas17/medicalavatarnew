@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { restingPulseAlert } from '../../../services/cardioIntelligence';
+import { useEffect, useState } from 'react';
 
 export interface ReadingFormData {
   activity:   string;
@@ -13,6 +14,7 @@ export interface ReadingFormData {
 }
 
 interface Props {
+  age: number;
   open:     boolean;
   saving:   boolean;
   mode?:    'create' | 'edit';
@@ -37,10 +39,10 @@ const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
  * vitals that make the monitor's metrics REAL (and feed risk/trends/
  * alerts): resting HR, blood pressure, SpO₂ and HRV. All optional.
  */
-export function LogReadingModal({ open, saving, mode = 'create', initial, onClose, onSubmit }: Props) {
+export function LogReadingModal({ age, open, saving, mode = 'create', initial, onClose, onSubmit }: Props) {
   const s = (v: number | undefined, fallback = '') => (v != null ? String(v) : fallback);
   const [f, setF] = useState(() => ({
-    activity:  initial?.activity ?? 'Running',
+    activity:  initial?.activity ?? 'Resting',
     duration:  s(initial?.durationMin),
     intensity: s(initial?.intensity, '5'),
     restingHr: s(initial?.restingHr),
@@ -51,6 +53,13 @@ export function LogReadingModal({ open, saving, mode = 'create', initial, onClos
     notes:     initial?.notes ?? '',
   }));
 
+  const [reviewed, setReviewed] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => setReviewed(f.restingHr), 500);
+    return () => window.clearTimeout(timer);
+  }, [open, f.restingHr]);
+  const alert = reviewed === f.restingHr && f.activity === 'Resting' && restingPulseAlert(Number(f.restingHr), age);
   const isEdit = mode === 'edit';
 
   if (!open) return null;
@@ -101,10 +110,14 @@ export function LogReadingModal({ open, saving, mode = 'create', initial, onClos
               <input type="number" min="0" placeholder="e.g. 30" value={f.duration} onChange={set('duration')} style={inputStyle} />
             </div>
             <div>
-              <label style={labelStyle}>Resting HR (bpm)</label>
-              <input type="number" min="0" placeholder="e.g. 72" value={f.restingHr} onChange={set('restingHr')} style={inputStyle} />
+              <label style={labelStyle}>{f.activity === 'Resting' ? 'Resting HR' : 'Activity HR'} (bpm)</label>
+              <input type="number" min="1" placeholder="e.g. 72" value={f.restingHr} onChange={set('restingHr')} style={inputStyle} />
             </div>
           </div>
+
+          {alert && <p role="alert" style={{ color: '#fecaca', fontSize: 14, marginBottom: 16 }}>
+            <strong>{alert.title}.</strong> {alert.message}
+          </p>}
 
           {/* Vitals header */}
           <p style={{ color: 'rgba(180,210,255,0.4)', fontSize: '10px', fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase', margin: '4px 0 10px' }}>Vitals (optional)</p>

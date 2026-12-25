@@ -126,9 +126,9 @@ export function classifyBloodPressure(sys: number, dia: number): Band {
 /** Resting heart rate bands for adults. */
 export function classifyRestingHr(bpm: number): Band {
   if (bpm > 120) return { band: 'Very High', color: BAD,  severity: 3, note: 'Markedly elevated resting rate.' };
-  if (bpm > 100) return { band: 'Elevated (Tachycardia)', color: WARN, severity: 2, note: 'Resting rate above 100 BPM.' };
+  if (bpm > 100) return { band: 'Elevated', color: WARN, severity: 2, note: 'Resting rate above 100 BPM.' };
   if (bpm < 40)  return { band: 'Very Low', color: WARN, severity: 2, note: 'Unusually low — fine for elite athletes, otherwise check.' };
-  if (bpm < 60)  return { band: 'Low (Athletic)', color: OKAY, severity: 0, note: 'Low resting rate, common in fit individuals.' };
+  if (bpm < 60)  return { band: 'Low', color: WARN, severity: 1, note: 'Low resting rate, common in fit individuals.' };
   return { band: 'Normal', color: GOOD, severity: 0, note: 'Healthy resting range (60–100 BPM).' };
 }
 
@@ -305,7 +305,7 @@ export function generateRecommendations(
       detail: 'Cut sodium to <1,500 mg/day, limit alcohol, and add 30 min of brisk walking most days.',
       why: `Your reading of ${m.systolic}/${m.diastolic} mmHg is in the ${bp.band} range.` });
 
-  if (m.spo2 < 95)
+  if (m.spo2 > 0 && m.spo2 < 95)
     recs.push({ id: 'spo2', priority: m.spo2 < 91 ? 'high' : 'medium', icon: '🫁', color: m.spo2 < 91 ? BAD : WARN,
       title: 'Support your oxygen levels',
       detail: 'Practise slow diaphragmatic breathing and ensure good ventilation. Seek care if breathless.',
@@ -373,6 +373,7 @@ export function generateSummary(
   const hrv = classifyHrv(m.hrv, profile.age || 35);
 
   const headline =
+    restingPulseAlert(m.restingHr, profile.age) ? 'Recheck your resting heart rate' :
     risk.band === 'Low'      ? 'Your heart is in great shape today' :
     risk.band === 'Moderate' ? 'Your heart looks good, with a couple of things to watch' :
     risk.band === 'Elevated' ? 'A few cardiovascular signals need your attention' :
@@ -415,7 +416,22 @@ export function generateSummary(
 /* ══════════════════════════════════════════════════════════════════
    ALERTS — threshold breaches → notifications
 ══════════════════════════════════════════════════════════════════ */
-export function detectAlerts(m: CardioMetrics): CardioAlert[] {
+// Adult resting reference: https://www.heart.org/en/health-topics/high-blood-pressure/the-facts-about-high-blood-pressure/all-about-heart-rate-pulse
+export function restingPulseAlert(bpm: number, age?: number): CardioAlert | null {
+  if (!Number.isFinite(bpm) || bpm <= 0 || (age != null && age > 0 && age < 18)) return null;
+  if (bpm >= 60 && bpm <= 100) return null;
+  const low = bpm < 60;
+  return {
+    id: low ? 'hr-low' : bpm >= 140 ? 'hr-crit' : 'hr-high',
+    severity: bpm >= 140 ? 'critical' : 'warning',
+    title: low ? 'Low resting heart rate' : 'High resting heart rate',
+    message: `${bpm} bpm is outside the typical adult resting range (60–100 bpm). ` +
+      'With chest pain, trouble breathing or fainting, call local emergency services now. ' +
+      'Otherwise, rest and recheck. Contact a clinician if this persists or is unusual for you.',
+  };
+}
+
+export function detectAlerts(m: CardioMetrics, age?: number): CardioAlert[] {
   const alerts: CardioAlert[] = [];
 
   if (m.systolic >= 180 || m.diastolic >= 120)
@@ -425,23 +441,15 @@ export function detectAlerts(m: CardioMetrics): CardioAlert[] {
     alerts.push({ id: 'bp-stage2', severity: 'warning', title: 'High blood pressure',
       message: `BP ${m.systolic}/${m.diastolic} mmHg is in Stage 2 hypertension range.` });
 
-  if (m.spo2 < 91)
+  if (m.spo2 > 0 && m.spo2 < 91)
     alerts.push({ id: 'spo2-crit', severity: 'critical', title: 'Low blood oxygen',
       message: `SpO₂ ${m.spo2}% is below 91%. Seek medical attention if you feel breathless.` });
-  else if (m.spo2 < 95)
+  else if (m.spo2 > 0 && m.spo2 < 95)
     alerts.push({ id: 'spo2-low', severity: 'warning', title: 'Reduced blood oxygen',
       message: `SpO₂ ${m.spo2}% is slightly low. Monitor your breathing.` });
 
-  if (m.bpm >= 140)
-    alerts.push({ id: 'hr-crit', severity: 'critical', title: 'Very high heart rate',
-      message: `Heart rate ${m.bpm} BPM. Rest and re-check; seek care if it persists at rest.` });
-  else if (m.bpm > 100)
-    alerts.push({ id: 'hr-high', severity: 'warning', title: 'Elevated heart rate',
-      message: `Heart rate ${m.bpm} BPM is above the resting norm.` });
-
-  if (m.bpm > 0 && m.bpm < 45)
-    alerts.push({ id: 'hr-low', severity: 'warning', title: 'Low heart rate',
-      message: `Heart rate ${m.bpm} BPM is low. Normal for athletes, but watch for dizziness.` });
+  const pulse = restingPulseAlert(m.restingHr, age);
+  if (pulse) alerts.push(pulse);
 
   return alerts;
 }

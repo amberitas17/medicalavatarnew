@@ -22,10 +22,10 @@ interface Intel {
 }
 
 export function buildHeartChatResponses(
-  m: CardioMetrics & { zone: string },
+  m: CardioMetrics,
   intel: Intel
 ): Record<string, string> {
-  const { bpm, restingHr, hrv, systolic, diastolic, spo2, recovery, zone } = m;
+  const { bpm, hrv, systolic, diastolic, spo2, recovery } = m;
   const bp = `${systolic}/${diastolic}`;
 
   // ── Dynamic intelligence answers ──────────────────────────────────
@@ -67,14 +67,8 @@ export function buildHeartChatResponses(
 
   // ── Static cardiac knowledge (now metric-aware) ───────────────────
   const stat: Record<string, string> = {
-    'heart rate':            `Your current heart rate is ${bpm} BPM (resting ${restingHr}). Normal resting range is 60–100 BPM. You are in the ${zone} zone.`,
-    'bpm':                   `Your current BPM is ${bpm}. Healthy resting target is 60–100 BPM. You are in the ${zone} zone.`,
-    'pulse':                 `Your pulse is ${bpm} BPM (resting ${restingHr}), within the normal resting range.`,
-    'resting heart rate':    `Your resting heart rate is ${restingHr} BPM. A healthy resting rate for adults is 60–100 BPM.`,
     'high heart rate':       'A resting heart rate consistently above 100 BPM (tachycardia) may warrant attention. Reduce caffeine and stress, and sleep well.',
     'low heart rate':        'A resting heart rate below 60 BPM (bradycardia) is common in athletes. If you feel dizzy or faint, consult a provider.',
-    'heart rate zone':       `You are in the ${zone} zone (${bpm} BPM). Zones: Resting (<70), Light (70–84), Moderate (85–99), Cardio (100+).`,
-    'zone':                  `Your current heart rate zone is ${zone} at ${bpm} BPM.`,
     'heart health':          `Your heart metrics: BPM ${bpm}, HRV ${hrv}ms, BP ${bp} mmHg, SpO₂ ${spo2}%. Overall risk ${intel.risk.score}/100 (${intel.risk.band}).`,
     'cardiovascular':        `Your cardiovascular risk score is ${intel.risk.score}/100 (${intel.risk.band}). Regular aerobic exercise, sleep, hydration and a balanced diet keep it low.`,
     'cardiac':               `Cardiac snapshot — BPM ${bpm}, HRV ${hrv}ms, SpO₂ ${spo2}%, BP ${bp} mmHg.`,

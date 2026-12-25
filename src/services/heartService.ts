@@ -43,7 +43,7 @@ function baseFields(input: HeartLogInput) {
     bpmLog:   input.bpm,
     Zone:     input.zone,
     Activity: input.activity || '',
-    Resting:  input.zone === 'Resting',
+    Resting:  !!input.restingHr,
     Note:     input.notes || '',
   };
 }
@@ -154,14 +154,14 @@ export async function getRecentHeartLogs(userId: string, limit = 30) {
 
 /* ── Mapping: Appwrite document → CardioReading ─────────────────────
  * Old logs only have bpmLog; missing vitals default to 0 (the trend
- * engine filters zeros out) except restingHr which falls back to bpm. */
+ * engine filters zeros out). Only explicitly resting logs qualify. */
 export function docToReading(doc: any): CardioReading {
   const bpm = Number(doc.bpmLog) || 0;
   return {
     id:        doc.$id,
     ts:        doc.loggedAt ?? doc.Date ?? doc.$createdAt ?? new Date().toISOString(),
     bpm,
-    restingHr: Number(doc.restingHr) || bpm,
+    restingHr: /^Resting(?:$|\s*\()/i.test(doc.Activity || '') ? bpm : 0,
     systolic:  Number(doc.systolic)  || 0,
     diastolic: Number(doc.diastolic) || 0,
     spo2:      Number(doc.spo2)      || 0,

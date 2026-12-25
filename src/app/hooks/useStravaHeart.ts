@@ -136,46 +136,9 @@ export function useStravaHeart(): StravaHeartState {
   const sync = useCallback(async (): Promise<StravaHeartSample[]> => {
     setLoading(true); setError(null);
 
-    // Local mode: no Strava creds, so simulate a wearable session so the
-    // Sync button is demonstrably functional. Replaced by the real Strava
-    // pull in production (LOCAL_MODE off).
     if (LOCAL_MODE) {
-      await new Promise(r => setTimeout(r, 650)); // brief "syncing…" feel
-      
-      const activities = [
-        { name: 'Morning Run', sport: 'Running', avg: 142, max: 170 },
-        { name: 'Evening Walk', sport: 'Walking', avg: 92, max: 112 },
-        { name: 'Trail Run', sport: 'Running', avg: 148, max: 178 },
-        { name: 'Sunset Ride', sport: 'Cycling', avg: 124, max: 154 },
-        { name: 'HIIT Session', sport: 'HIIT', avg: 156, max: 184 },
-        { name: 'Gym Workout', sport: 'Gym', avg: 112, max: 142 },
-        { name: 'Lap Swim', sport: 'Swimming', avg: 128, max: 158 },
-      ];
-      
-      const selected = activities[Math.floor(Math.random() * activities.length)];
-      const jitter = (n: number) => n + Math.floor(Math.random() * 8) - 4;
-      
-      const elapsedMin = 20 + Math.floor(Math.random() * 70); // 20-90 minutes
-      
-      const demo: StravaHeartSample[] = [
-        { 
-          id: Date.now(), 
-          name: selected.name,  
-          sport: selected.sport,  
-          start: new Date().toISOString(), 
-          avgHr: jitter(selected.avg), 
-          maxHr: jitter(selected.max),
-          elapsedMin
-        },
-      ];
-      
-      setSamples(demo);
-      setAvgHr(demo[0].avgHr);
-      setMaxHr(demo[0].maxHr);
-      setIsConnected(true);
-      setLastSynced(new Date());
       setLoading(false);
-      return demo;
+      return [];
     }
 
     try {
@@ -203,10 +166,7 @@ export function useStravaHeart(): StravaHeartState {
     }
   }, [refreshAccessToken, fetchHeartActivities]);
 
-  // Auto-sync on mount in BOTH modes: production pulls today's real HR,
-  // local mode runs the simulated wearable session so the chip is connected
-  // and populated automatically (no manual click needed).
-  useEffect(() => { sync(); }, [sync]);
+  useEffect(() => { if (!LOCAL_MODE) sync(); }, [sync]);
 
   return { avgHr, maxHr, samples, loading, error, lastSynced, isConnected, sync };
 }
