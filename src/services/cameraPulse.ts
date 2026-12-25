@@ -2,16 +2,27 @@
 // validation on real devices. A rejected signal says nothing about health.
 export interface PulseSample { t: number; red: number; green: number }
 
-export function fingertip(pixels: Uint8ClampedArray, t: number): PulseSample | null {
-  let red = 0, green = 0, covered = 0;
+export function inspectFrame(pixels: Uint8ClampedArray, t: number) {
+  let red = 0, green = 0, blue = 0, covered = 0;
   const count = pixels.length / 4;
   for (let i = 0; i < pixels.length; i += 4) {
     const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
     if (r > 55 && r > g * 1.35 && r > b * 1.35) covered++;
     red += r;
     green += g;
+    blue += b;
   }
-  return count && covered >= count * 0.9 ? { t, red: red / count, green: green / count } : null;
+  // Classify the same region used for the signal. A single shadowed pixel
+  // must not decide whether the whole camera image is dark.
+  const brightness = count ? Math.max(red, green, blue) / count : 0;
+  if (brightness < 2) return { kind: 'blank' } as const;
+  if (brightness < 55) return { kind: 'dim' } as const;
+  if (covered < count * 0.9) return { kind: 'uncovered' } as const;
+  return { kind: 'covered', sample: { t, red: red / count, green: green / count } } as const;
+}
+
+export function fingertip(pixels: Uint8ClampedArray, t: number): PulseSample | null {
+  return inspectFrame(pixels, t).sample ?? null;
 }
 
 // Fit periodic changes to actual frame times, allowing for uneven camera FPS.

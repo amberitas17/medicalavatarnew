@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzePulse, fingertip } from '../src/services/cameraPulse.ts';
+import { analyzePulse, fingertip, inspectFrame } from '../src/services/cameraPulse.ts';
 
 const estimatePulse = samples => analyzePulse(samples).bpm ?? null;
 
@@ -51,4 +51,15 @@ test('distinguish poor capture from weak and conflicting signals', () => {
   assert.match(analyzePulse(signal(0)).error, /No clear pulse/);
   const other = signal(124);
   assert.match(analyzePulse(normal.map((s, i) => ({ ...s, red: other[i].red }))).error, /disagreed/);
+});
+
+test('classify the region even when its first pixel is black', () => {
+  const region = new Uint8ClampedArray(32 * 32 * 4);
+  assert.equal(inspectFrame(region, 0).kind, 'blank');
+  for (let i = 4; i < region.length; i += 4) region[i] = 205;
+  assert.equal(inspectFrame(region, 0).kind, 'covered');
+  for (let i = 4; i < 200 * 4; i += 4) region[i] = 0;
+  assert.equal(inspectFrame(region, 0).kind, 'uncovered');
+  region.fill(22);
+  assert.equal(inspectFrame(region, 0).kind, 'dim');
 });

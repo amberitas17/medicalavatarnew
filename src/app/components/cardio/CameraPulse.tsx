@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { analyzePulse, fingertip, type PulseSample } from '../../../services/cameraPulse';
+import { analyzePulse, inspectFrame, type PulseSample } from '../../../services/cameraPulse';
 import { restingPulseAlert } from '../../../services/cardioIntelligence';
 
 const button = {
@@ -19,6 +19,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(true);
   const [status, setStatus] = useState('Allow rear camera access to begin.');
+  const [fps, setFps] = useState(0);
   const [light, setLight] = useState('');
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<number | null>(null);
@@ -28,7 +29,14 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     if (!active || !video.current) return;
     const player = video.current;
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 32;
+    canvas.width = canvas.height = 64;
+    const backup = document.createElement('canvas');
+    let useNative = false;
+    let blankSince: number | null = null;
+    let lastFrameAt = performance.now();
+    let fpsStart = lastFrameAt;
+    let frameCount = 0;
+    let polling = false;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let stream: MediaStream | undefined;
     let stopped = false;
@@ -60,14 +68,43 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
       if (document.hidden || event.type === 'pagehide') finish('Check interrupted. Keep this screen open and try again.');
     }
     function sample(t: number) {
-      if (stopped || !ctx || player.readyState < 2 || previous === t) return;
+      if (stopped || !ctx || player.readyState < 2 || !player.videoWidth ||
+          !player.videoHeight || !Number.isFinite(t) || previous === t) return;
+      lastFrameAt = performance.now();
+      frameCount++;
+      if (lastFrameAt - fpsStart >= 1000) {
+        setFps(Math.round(1000 * frameCount / (lastFrameAt - fpsStart)));
+        frameCount = 0;
+        fpsStart = lastFrameAt;
+      }
       previous = t;
       try {
-        // Use the center of the active lens to avoid shadowed corners.
-        const w = player.videoWidth, h = player.videoHeight;
-        ctx.drawImage(player, w / 4, h / 4, w / 2, h / 2, 0, 0, 32, 32);
-        const pixels = ctx.getImageData(0, 0, 32, 32).data;
-        const frame = fingertip(pixels, t);
+        // Copy the whole video first. Cropping during drawImage can leave
+        // the analysis buffer empty even while the live preview is visible.
+        let pixels: Uint8ClampedArray;
+        if (useNative) {
+          const w = player.videoWidth, h = player.videoHeight;
+          if (backup.width !== w) backup.width = w;
+          if (backup.height !== h) backup.height = h;
+          const native = backup.getContext('2d');
+          if (!native) return finish('Camera data unavailable. Use the manual check.');
+          native.drawImage(player, 0, 0);
+          const side = Math.min(96, Math.floor(Math.min(w, h) / 2));
+          pixels = native.getImageData((w - side) / 2, (h - side) / 2, side, side).data;
+        } else {
+          ctx.drawImage(player, 0, 0, 64, 64);
+          pixels = ctx.getImageData(16, 16, 32, 32).data;
+        }
+        const inspection = inspectFrame(pixels, t);
+        if (inspection.kind === 'blank') {
+          blankSince ??= lastFrameAt;
+          if (!useNative && lastFrameAt - blankSince >= 500) {
+            useNative = true;
+            samples.length = 0;
+            setSeconds(0);
+          }
+        } else blankSince = null;
+        const frame = inspection.sample;
         const last = samples[samples.length - 1];
         if (last && (t < last.t || t - last.t > 0.25)) {
           samples.length = 0;
@@ -78,9 +115,9 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
         if (!frame) {
           // Drop isolated unusable frames. A sustained gap still resets the check.
           if (!samples.length) {
-            lastProblem = pixels[0] < 55
-              ? 'The camera image is dark. Move to brighter light and press less firmly.'
-              : position;
+            lastProblem = inspection.kind === 'blank'
+              ? 'No image data detected. If the preview is red, restart the camera check or use the manual check.'
+              : inspection.kind === 'dim' ? 'Low light across the lens. Try lighter pressure.' : position;
             setStatus(lastProblem);
           }
           return;
@@ -101,6 +138,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     }
     function nextFrame() {
       frameId = player.requestVideoFrameCallback((_, metadata) => {
+        if (polling || stopped) return;
         sample(metadata.mediaTime);
         if (!stopped) nextFrame();
       });
@@ -134,8 +172,23 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
         setStatus(position);
         window.clearTimeout(timeout);
         timeout = window.setTimeout(() => finish(lastProblem), 60000);
-        if (typeof player.requestVideoFrameCallback === 'function') nextFrame();
-        else interval = window.setInterval(() => sample(player.currentTime), 33);
+        lastFrameAt = fpsStart = performance.now();
+        polling = typeof player.requestVideoFrameCallback !== 'function';
+        if (!polling) nextFrame();
+        interval = window.setInterval(() => {
+          const stalled = performance.now() - lastFrameAt;
+          if (!polling && stalled > 1000) {
+            // Some live streams stop advancing mediaTime after torch activation.
+            polling = true;
+            samples.length = 0;
+            previous = -1;
+            setSeconds(0);
+          }
+          if (polling) sample(player.currentTime);
+          if (performance.now() - lastFrameAt > 3000) {
+            finish('Camera frames stopped. Restart the camera check or use the manual check.');
+          }
+        }, 33);
       } catch (error) {
         finish(error instanceof DOMException && error.name === 'NotAllowedError'
           ? 'Camera access denied. Allow access in browser settings or use the manual check.'
@@ -152,7 +205,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     {active && <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10 }}>
       <video ref={video} muted playsInline aria-label="Live rear camera preview"
         style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: '50%', background: '#050c20' }} />
-      <div style={{ flex: 1 }}>Lens preview<br /><small>{light}</small></div>
+      <div style={{ flex: 1 }}>Lens preview<br /><small>{light}</small><br /><small>{fps ? `${fps} frames/s` : 'Checking video…'}</small></div>
     </div>}
     <p role="status">{status} {result && <strong>· {result} bpm</strong>}</p>
     {active && <>
@@ -162,6 +215,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     {!active && !result && <button style={button} onClick={() => {
       setSeconds(0);
       setLight('');
+      setFps(0);
       setStatus('Starting camera…');
       setActive(true);
     }}>Try camera again</button>}
