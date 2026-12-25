@@ -136,19 +136,24 @@ export function EmotionDetector({ onComplete, onSkip }: EmotionDetectorProps) {
     if (generation.current !== id) return;
     let count = 3;
     let frame = 0;
+    const maxFrames = 15;
+    const detector = new faceapi.TinyFaceDetectorOptions({ inputSize: 224 });
     const votes: Record<string, number> = {};
     const scan = async () => {
       if (id !== generation.current || !videoRef.current) return;
       try {
-        const result = await faceapi.detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions())
+        const result = await faceapi.detectSingleFace(videoRef.current, detector)
           .withFaceLandmarks().withFaceExpressions();
         if (id !== generation.current) return;
         if (result?.expressions) {
           const [top] = Object.entries(result.expressions).sort((a, b) => Number(b[1]) - Number(a[1]));
           if (top) votes[top[0]] = (votes[top[0]] || 0) + 1;
         }
-        setProgress(Math.round(++frame / 30 * 100));
-        if (frame < 30) {
+        setProgress(Math.round(++frame / maxFrames * 100));
+        if (frame >= 8 && !Object.keys(votes).length) {
+          return fail('No face detected. Center your face in the preview and retry.');
+        }
+        if (frame < maxFrames) {
           intervalRef.current = setTimeout(scan, 150);
           return;
         }
