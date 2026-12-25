@@ -234,7 +234,7 @@ export function HeartPage() {
   const pulseAlert = alerts.find(a => a.id.startsWith('hr-'));
   const pulseText = pulseAlert?.message ?? (metrics.bpm
     ? `Last logged pulse · ${metrics.bpm} bpm (${zone.toLowerCase()}).`
-    : 'Use Check pulse to count your resting pulse without a wearable.');
+    : 'Use the manual check to count your resting pulse without a wearable.');
   const chatResponses = useMemo(() => ({
     ...(complete ? buildHeartChatResponses(metrics, { risk, summary, recs, trends }) : {}),
     'heart rate': pulseText, bpm: pulseText, pulse: pulseText, zone: pulseText,
@@ -336,7 +336,7 @@ export function HeartPage() {
                 <div style={{ position: 'absolute', top: '-40px', right: '-40px', width: '180px', height: '180px', borderRadius: '50%', background: 'rgba(239,68,68,0.08)', filter: 'blur(40px)', pointerEvents: 'none' }} />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div>
-                    <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '12px', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', margin: '0 0 6px' }}>Heart rate · Last logged</p>
+                    <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '12px', fontWeight: 600, letterSpacing: '0.1em', textTransform: 'uppercase', margin: '0 0 6px' }}>Heart rate · {reading?.note?.startsWith('Camera pulse estimate') ? 'Camera estimate' : 'Last logged'}</p>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
                       <span key={reading?.ts} style={{ fontSize: '60px', fontWeight: 900, color: '#fff', lineHeight: 1, display: 'inline-block', animation: 'bpmPop 0.35s ease' }}>{displayBpm}</span>
                       <span style={{ fontSize: '18px', color: 'rgba(180,210,255,0.5)', fontWeight: 500 }}>bpm</span>
@@ -353,7 +353,9 @@ export function HeartPage() {
                     </div>
                   </div>
                 </div>
-                <PulseCheck age={profile.age} saving={saving} onSave={bpm =>
+                <PulseCheck age={profile.age} saving={saving} onCameraSave={bpm =>
+                  handleSubmit({ activity: 'Resting', restingHr: bpm, notes: 'Camera pulse estimate (experimental, 30 seconds)' })
+                } onSave={bpm =>
                   handleSubmit({ activity: 'Resting', restingHr: bpm, notes: 'Manual pulse count over 60 seconds' })
                 } />
               </div>

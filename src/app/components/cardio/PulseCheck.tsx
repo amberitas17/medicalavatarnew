@@ -1,3 +1,4 @@
+import { CameraPulse } from './CameraPulse';
 import { useEffect, useState } from 'react';
 import { restingPulseAlert } from '../../../services/cardioIntelligence';
 
@@ -9,10 +10,12 @@ const button = {
 interface Props {
   age: number;
   saving: boolean;
+  onCameraSave: (bpm: number) => Promise<boolean>;
   onSave: (bpm: number) => Promise<boolean>;
 }
 
-export function PulseCheck({ age, saving, onSave }: Props) {
+export function PulseCheck({ age, saving, onSave, onCameraSave }: Props) {
+  const [camera, setCamera] = useState(false);
   const [deadline, setDeadline] = useState<number | null>(null);
   const [seconds, setSeconds] = useState(60);
   const [beats, setBeats] = useState(0);
@@ -47,10 +50,16 @@ export function PulseCheck({ age, saving, onSave }: Props) {
 
   return (
     <section aria-label="Manual pulse check" style={{ marginTop: 18, color: '#dbeafe', fontSize: 14, lineHeight: 1.5 }}>
-      {deadline === null ? <>
+      {camera ? (
+        <CameraPulse age={age} saving={saving} onSave={onCameraSave} close={() => setCamera(false)} />
+      ) : deadline === null ? <>
+        <p style={{ marginBottom: 10 }}>Sit quietly, then lightly cover the rear lens for 30 seconds. The flashlight may turn on. Frames stay on your phone.</p>
+        <button style={{ ...button, background: '#036b75', width: '100%' }} onClick={() => setCamera(true)}>
+          Measure with Camera · Beta
+        </button>
         {interrupted && <p role="status">Check interrupted. Start again and keep this screen open.</p>}
-        <p style={{ marginBottom: 10 }}>No wearable? Sit quietly. Place two fingers on your inner wrist. Once you feel your pulse, start and tap once per beat for a full minute.</p>
-        <button style={button} onClick={() => setDeadline(performance.now() + 60000)}>Check pulse · 60 seconds</button>
+        <p style={{ marginBottom: 10 }}>Prefer a manual check? Place two fingers on your inner wrist. Once you feel your pulse, start and tap once per beat for a full minute.</p>
+        <button style={button} onClick={() => setDeadline(performance.now() + 60000)}>Manual check · 60 seconds</button>
       </> : <>
         {done ? <>
           <strong role="status">{beats ? `Manual count · ${beats} bpm` : 'No taps recorded. Try again.'}</strong>
