@@ -53,7 +53,7 @@ export function PulseCheck({ age, saving, onSave, onCameraSave }: Props) {
       {camera ? (
         <CameraPulse age={age} saving={saving} onSave={onCameraSave} close={() => setCamera(false)} />
       ) : deadline === null ? <>
-        <p style={{ marginBottom: 10 }}>Sit quietly, then lightly cover the rear lens for 30 seconds. The flashlight may turn on. Frames stay on your phone.</p>
+        <p style={{ marginBottom: 10 }}>Sit quietly, then lightly cover the rear lens while the signal calibrates, then for 30 seconds. The flashlight may turn on. Frames stay on your phone.</p>
         <button style={{ ...button, background: '#036b75', width: '100%' }} onClick={() => setCamera(true)}>
           Measure with Camera · Beta
         </button>

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzePulse, fingertip, inspectFrame } from '../src/services/cameraPulse.ts';
+import { pulseFeedback, analyzePulse, fingertip, inspectFrame } from '../src/services/cameraPulse.ts';
 
 const estimatePulse = samples => analyzePulse(samples).bpm ?? null;
 
@@ -35,7 +35,7 @@ test('reject dim and uncovered frames', () => {
   const frame = (...rgb) => fingertip(new Uint8ClampedArray([...rgb, 255]), 1);
   assert.equal(frame(10, 3, 2), null);
   assert.equal(frame(120, 110, 90), null);
-  assert.deepEqual(frame(210, 60, 35), { t: 1, red: 210, green: 60 });
+  assert.deepEqual(frame(210, 60, 35), { t: 1, red: 210, green: 60, blue: 35 });
 });
 
 test('recover a 15 fps signal during slow exposure drift', () => {
@@ -62,4 +62,30 @@ test('classify the region even when its first pixel is black', () => {
   assert.equal(inspectFrame(region, 0).kind, 'uncovered');
   region.fill(22);
   assert.equal(inspectFrame(region, 0).kind, 'dim');
+});
+
+test('calibration needs sustained signal and renders measured variations only', () => {
+  const data = signal(72);
+  assert.equal(pulseFeedback(data.slice(0, 80)).quality, 'Fair');
+  assert.equal(pulseFeedback(data.slice(0, 150)).quality, 'Good');
+  assert.ok(pulseFeedback(data).points.length > 0);
+  assert.equal(pulseFeedback(signal(0)).quality, 'Poor');
+  assert.equal(pulseFeedback(signal(0)).points, '');
+  assert.equal(pulseFeedback(data.filter((_, i) => i % 4 === 0)).quality, 'Poor');
+});
+
+test('prefer strongest usable color including blue and reject inconsistent color estimates', () => {
+  const blue = signal(91).map(s => ({ ...s, blue: s.green, green: 1, red: 255 }));
+  assert.equal(pulseFeedback(blue).channel, 'blue');
+  assert.equal(estimatePulse(blue), 91);
+  const other = signal(118);
+  const mixed = blue.map((s,i) => ({ ...s, green: other[i].green }));
+  assert.equal(pulseFeedback(mixed).quality, 'Poor');
+  assert.equal(estimatePulse(mixed), null);
+});
+
+test('suppress alternating camera noise without accepting a flat input', () => {
+  const noisy = signal(82).map((s,i) => ({ ...s, red: 255, green: s.green + (i%2 ? 1.2 : -1.2) }));
+  assert.equal(estimatePulse(noisy), 82);
+  assert.equal(estimatePulse(noisy.map((s,i) => ({...s, green: 60 + (i%2 ? 1.2 : -1.2)}))), null);
 });

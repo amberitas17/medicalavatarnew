@@ -65,6 +65,8 @@ export function EmotionDetector({ onComplete, onSkip }: EmotionDetectorProps) {
   const streamRef   = useRef<MediaStream | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState('');
   const [status, setStatus]                   = useState<'loading' | 'ready' | 'detecting' | 'done' | 'error'>('loading');
   const [detectedEmotion, setDetectedEmotion] = useState<string | null>(null);
   const [countdown, setCountdown]             = useState(3);
@@ -72,86 +74,102 @@ export function EmotionDetector({ onComplete, onSkip }: EmotionDetectorProps) {
   const [progress, setProgress]               = useState(0);
   const [imgLoaded, setImgLoaded]             = useState(false);
 
-  /* ── Load face-api models ──────────────────────────────────────── */
-  useEffect(() => {
-    const load = async () => {
-      try {
-        setStatus('loading');
-        await faceapi.nets.tinyFaceDetector.loadFromUri('/models');
-        await faceapi.nets.faceExpressionNet.loadFromUri('/models');
-        await faceapi.nets.faceLandmark68Net.loadFromUri('/models');
-        setStatus('ready');
-      } catch {
-        setStatus('error');
-      }
-    };
-    load();
-    return () => stopCamera();
-  }, []);
-
+  const generation = useRef(0);
   const stopCamera = () => {
-    if (intervalRef.current) clearInterval(intervalRef.current);
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
-      streamRef.current = null;
-    }
+    generation.current++;
+    if (intervalRef.current) clearTimeout(intervalRef.current);
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  };
+
+  useEffect(() => {
+    const id = generation.current;
+    setStatus('loading');
+    const models = [faceapi.nets.tinyFaceDetector, faceapi.nets.faceExpressionNet, faceapi.nets.faceLandmark68Net];
+    Promise.all(models.map(model => model.isLoaded ? undefined : model.loadFromUri('/models')))
+      .then(() => { if (id === generation.current) setStatus('ready'); })
+      .catch(() => {
+        if (id !== generation.current) return;
+        setFailure('The face models could not load. Check your connection and retry, or skip this check.');
+        setStatus('error');
+      });
+    return stopCamera;
+  }, [attempt]);
+
+  const fail = (message: string) => {
+    stopCamera();
+    setFailure(message);
+    setStatus('error');
   };
 
   const startCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setStatus('detecting');
-      startCountdown();
-    } catch {
-      setStatus('error');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      fail('Camera access is unavailable. Open this page over HTTPS in your browser.');
+      return;
     }
-  };
-
-  const startCountdown = () => {
-    let count = 3;
+    const id = ++generation.current;
+    setProgress(0);
     setCountdown(3);
-    const timer = setInterval(() => {
-      count--;
-      setCountdown(count);
-      if (count <= 0) { clearInterval(timer); startDetection(); }
-    }, 1000);
-  };
-
-  const startDetection = () => {
-    let frame = 0;
-    const totalFrames = 30;
-    const emotionCounts: Record<string, number> = {};
-
-    intervalRef.current = setInterval(async () => {
-      if (!videoRef.current) return;
-      frame++;
-      setProgress(Math.round((frame / totalFrames) * 100));
-
-      const result = await faceapi
-        .detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions())
-        .withFaceLandmarks()
-        .withFaceExpressions();
-
-      if (result?.expressions) {
-        const top = Object.entries(result.expressions).sort((a,b) => b[1]-a[1])[0];
-        emotionCounts[top[0]] = (emotionCounts[top[0]] || 0) + 1;
+    setStatus('detecting');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      const player = videoRef.current;
+      if (!player || generation.current !== id) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
       }
-
-      if (frame >= totalFrames) {
-        clearInterval(intervalRef.current!);
+      streamRef.current = stream;
+      stream.getVideoTracks()[0].onended = () => {
+        if (id === generation.current) fail('Camera disconnected. Reconnect it and retry.');
+      };
+      player.srcObject = stream;
+      await player.play();
+    } catch (error) {
+      if (generation.current !== id) return;
+      const name = error instanceof DOMException ? error.name : '';
+      fail(name === 'NotAllowedError' ? 'Camera access blocked. Allow camera access in site settings and retry.'
+        : name === 'NotFoundError' ? 'No camera found. Connect a camera or skip this check.'
+        : 'Camera could not start. Close other camera apps and retry.');
+      return;
+    }
+    if (generation.current !== id) return;
+    let count = 3;
+    let frame = 0;
+    const votes: Record<string, number> = {};
+    const scan = async () => {
+      if (id !== generation.current || !videoRef.current) return;
+      try {
+        const result = await faceapi.detectSingleFace(videoRef.current, new faceapi.TinyFaceDetectorOptions())
+          .withFaceLandmarks().withFaceExpressions();
+        if (id !== generation.current) return;
+        if (result?.expressions) {
+          const [top] = Object.entries(result.expressions).sort((a, b) => Number(b[1]) - Number(a[1]));
+          if (top) votes[top[0]] = (votes[top[0]] || 0) + 1;
+        }
+        setProgress(Math.round(++frame / 30 * 100));
+        if (frame < 30) {
+          intervalRef.current = setTimeout(scan, 150);
+          return;
+        }
+        const emotion = Object.entries(votes).sort((a,b) => b[1]-a[1])[0]?.[0];
+        if (!emotion) return fail('No face detected. Center your face in the preview and retry.');
         stopCamera();
-        const topEmotion = Object.entries(emotionCounts).sort((a,b)=>b[1]-a[1])[0]?.[0] || 'neutral';
-        setDetectedEmotion(topEmotion);
+        setDetectedEmotion(emotion);
         setStatus('done');
         setShowResult(true);
-        setTimeout(() => onComplete(topEmotion), 4500);
+        intervalRef.current = setTimeout(() => onComplete(emotion), 4500);
+      } catch {
+        if (generation.current === id) fail('Face analysis failed. Retry or skip this check.');
       }
-    }, 150);
+    };
+    const tick = () => {
+      if (id !== generation.current) return;
+      setCountdown(--count);
+      if (count > 0) intervalRef.current = setTimeout(tick, 1000);
+      else scan();
+    };
+    intervalRef.current = setTimeout(tick, 1000);
   };
 
   const info = detectedEmotion ? (EMOTION_MESSAGES[detectedEmotion] ?? EMOTION_MESSAGES['neutral']) : null;
@@ -274,7 +292,7 @@ export function EmotionDetector({ onComplete, onSkip }: EmotionDetectorProps) {
             <div style={{ width:'100%', height:'100%', background:'rgba(8,20,50,1)', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:'12px', padding:'20px', boxSizing:'border-box' }}>
               <img src={cameraImg} alt="Camera" style={{ width:70, height:70, objectFit:'contain', opacity:0.4 }} />
               <p style={{ color:'#ef4444', fontSize:'13px', margin:0, textAlign:'center', lineHeight:1.5 }}>
-                Camera access denied or models failed to load.
+                {failure}
               </p>
             </div>
           )}
@@ -322,8 +340,14 @@ export function EmotionDetector({ onComplete, onSkip }: EmotionDetectorProps) {
         )}
 
         {/* Action buttons */}
-        {(status === 'ready' || status === 'error') && (
+        {status !== 'done' && (
           <div style={{ display:'flex', gap:'12px', marginTop:'22px' }}>
+            {status === 'error' && (
+              <button onClick={() => setAttempt(n => n + 1)}
+                style={{ padding: '12px 22px', background: '#24599b', color: 'white', borderRadius: 14, cursor: 'pointer' }}>
+                Retry
+              </button>
+            )}
             {status === 'ready' && (
               <button onClick={startCamera}
                 style={{ display:'flex', alignItems:'center', gap:'10px', background:'linear-gradient(135deg,#3b82f6,#6366f1)', border:'none', borderRadius:'14px', padding:'13px 28px', color:'#fff', fontWeight:700, fontSize:'14px', cursor:'pointer', boxShadow:'0 6px 22px rgba(59,130,246,0.4)', transition:'all .2s' }}

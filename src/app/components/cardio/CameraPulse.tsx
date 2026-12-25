@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { analyzePulse, inspectFrame, type PulseSample } from '../../../services/cameraPulse';
+import { analyzePulse, inspectFrame, pulseFeedback, type PulseFeedback, type PulseSample } from '../../../services/cameraPulse';
 import { restingPulseAlert } from '../../../services/cardioIntelligence';
 
 const button = {
@@ -19,6 +19,10 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(true);
   const [status, setStatus] = useState('Allow rear camera access to begin.');
+  const [lens, setLens] = useState('');
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [feedback, setFeedback] = useState<PulseFeedback | null>(null);
+  const [calibrated, setCalibrated] = useState(false);
   const [fps, setFps] = useState(0);
   const [light, setLight] = useState('');
   const [seconds, setSeconds] = useState(0);
@@ -28,6 +32,19 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
   useEffect(() => {
     if (!active || !video.current) return;
     const player = video.current;
+    setLight('');
+    setStatus('Starting camera…');
+    setFps(0);
+    let measuringFrom: number | null = null;
+    let lastUpdate = -Infinity;
+    function resetSignal() {
+      samples.length = 0;
+      measuringFrom = null;
+      lastUpdate = -Infinity;
+      setFeedback(null);
+      setSeconds(0);
+      setCalibrated(false);
+    }
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 64;
     const backup = document.createElement('canvas');
@@ -43,6 +60,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     let interval = 0;
     let previous = -1;
     const samples: PulseSample[] = [];
+    resetSignal();
     let frameId = 0;
     let lastProblem = 'Camera did not deliver frames. Reopen this page in Safari or Chrome.';
     let timeout = window.setTimeout(() => finish('Camera did not start. Check camera permissions and retry.'), 30000);
@@ -100,15 +118,13 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
           blankSince ??= lastFrameAt;
           if (!useNative && lastFrameAt - blankSince >= 500) {
             useNative = true;
-            samples.length = 0;
-            setSeconds(0);
+            resetSignal();
           }
         } else blankSince = null;
         const frame = inspection.sample;
         const last = samples[samples.length - 1];
         if (last && (t < last.t || t - last.t > 0.25)) {
-          samples.length = 0;
-          setSeconds(0);
+          resetSignal();
           lastProblem = 'Capture was interrupted. Keep the lens covered and this screen open.';
           setStatus(lastProblem);
         }
@@ -123,12 +139,29 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
           return;
         }
         samples.push(frame);
-        const elapsed = t - samples[0].t;
-        lastProblem = 'Could not collect 30 continuous seconds. Keep the preview red and hold still.';
-        setStatus(elapsed < 2 ? 'Lens covered. Adjusting exposure…' : 'Lens covered. Keep still.');
-        setSeconds(Math.max(0, Math.floor(elapsed - 2)));
-        if (elapsed >= 32) {
-          const analysis = analyzePulse(samples.filter(s => s.t >= samples[0].t + 2));
+        if (t - lastUpdate >= 0.2) {
+          lastUpdate = t;
+          const info = pulseFeedback(samples);
+          setFeedback(info);
+          if (measuringFrom === null) {
+            lastProblem = 'Calibration timed out. Try a different lens or count manually.';
+            setStatus('Calibrating… ' + info.hint);
+            if (info.quality === 'Good') {
+              measuringFrom = t;
+              setCalibrated(true);
+            }
+          }
+          if (measuringFrom !== null) {
+            lastProblem = 'Capture timed out. Keep the lens covered or count manually.';
+            setStatus('Measuring. ' + info.hint);
+          }
+        }
+        if (measuringFrom === null) return;
+        const elapsed = t - measuringFrom;
+        setSeconds(Math.min(30, Math.floor(elapsed)));
+        if (elapsed >= 30) {
+          const start = measuringFrom;
+          const analysis = analyzePulse(samples.filter(s => s.t >= start));
           if ('error' in analysis) finish(analysis.error);
           else finish('Camera estimate', analysis.bpm);
         }
@@ -150,7 +183,9 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
       }
       try {
         const media = await navigator.mediaDevices.getUserMedia({
-          audio: false, video: { facingMode: { exact: 'environment' }, width: { ideal: 320 }, frameRate: { ideal: 30 } },
+          audio: false, video: {
+            ...(lens ? { deviceId: { exact: lens } } : { facingMode: { exact: 'environment' } }),
+            width: { ideal: 320 }, frameRate: { ideal: 30 } },
         });
         if (stopped) {
           media.getTracks().forEach(track => track.stop());
@@ -158,6 +193,15 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
         }
         stream = media;
         const track = media.getVideoTracks()[0];
+        // Labels and persistent IDs may only become available after permission.
+        if (track.getSettings().facingMode === 'user') {
+          finish('This lens faces forward. Select a rear camera or use the manual check.');
+          return;
+        }
+        navigator.mediaDevices.enumerateDevices?.().then(devices => {
+          if (!stopped) setCameras(devices.filter(d => d.kind === 'videoinput' && d.deviceId &&
+            !/front|selfie|facetime/i.test(d.label)));
+        }).catch(() => { /* The default rear camera still works. */ });
         track.onended = () => finish('Camera disconnected. Try again or use the manual check.');
         player.srcObject = media;
         await player.play();
@@ -180,9 +224,8 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
           if (!polling && stalled > 1000) {
             // Some live streams stop advancing mediaTime after torch activation.
             polling = true;
-            samples.length = 0;
+            resetSignal();
             previous = -1;
-            setSeconds(0);
           }
           if (polling) sample(player.currentTime);
           if (performance.now() - lastFrameAt > 3000) {
@@ -199,7 +242,10 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     window.addEventListener('pagehide', hide);
     start();
     return stop;
-  }, [active]);
+  }, [active, lens]);
+
+  const quality = feedback?.quality ?? 'Poor';
+  const color = { Poor: '#fca5a5', Fair: '#fcd34d', Good: '#5eead4' }[quality];
 
   return <>
     {active && <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10 }}>
@@ -207,10 +253,31 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
         style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: '50%', background: '#050c20' }} />
       <div style={{ flex: 1 }}>Lens preview<br /><small>{light}</small><br /><small>{fps ? `${fps} frames/s` : 'Checking video…'}</small></div>
     </div>}
+    {cameras.length > 1 && !result && <label style={{ display: 'block', marginBottom: 12 }}>
+      Rear camera
+      <select value={lens} onChange={e => setLens(e.target.value)}
+        style={{ width: '100%', background: '#102141', color: 'white', padding: 10, borderRadius: 10 }}>
+        <option value="">Automatic</option>
+        {cameras.map((device, i) => <option key={device.deviceId} value={device.deviceId}>
+          {device.label || `Camera ${i + 1}`}
+        </option>)}
+      </select>
+    </label>}
+    {active && <div style={{ padding: 12, borderRadius: 12, background: '#060f23', marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <strong style={{ color }}>Signal · {quality}</strong>
+        <small>{feedback?.channel ? `${feedback.channel} channel` : 'Waiting for signal'}</small>
+      </div>
+      <svg viewBox="0 0 300 72" width="100%" role="img" aria-label="Live optical signal from the camera">
+        <path d="M0 36H300" stroke="#253654" strokeDasharray="3 5" />
+        {feedback?.points && <polyline points={feedback.points} fill="none" stroke={color} strokeWidth="2" />}
+      </svg>
+      <small>Optical waveform · {calibrated ? 'Recording pulse' : 'Waiting for a steady signal'}</small>
+    </div>}
     <p role="status">{status} {result && <strong>· {result} bpm</strong>}</p>
     {active && <>
-      <progress style={{ width: '100%' }} max={30} value={seconds} aria-label="Camera check progress" />
-      <p>{seconds} / 30 seconds · Stop if the light feels hot.</p>
+      {calibrated && <progress style={{ width: '100%' }} max={30} value={seconds} aria-label="Camera check progress" />}
+      <p>{calibrated ? `${seconds} / 30 seconds` : 'Timer starts at Good'} · Stop if the light feels hot.</p>
     </>}
     {!active && !result && <button style={button} onClick={() => {
       setSeconds(0);
