@@ -20,7 +20,15 @@ function peak(samples: PulseSample[], channel: 'green' | 'red') {
   if (n < 120 || samples[n - 1].t - samples[0].t < 9.6) return null;
   const mean = samples.reduce((sum, s) => sum + s[channel], 0) / n;
   if (mean < 5 || mean > 252) return null;
-  const x = samples.map(s => s[channel] - mean);
+  // Remove slow exposure drift with a centered, time-based local baseline.
+  // Retain the raw motion guard so large shifts cannot become plausible beats.
+  if (samples.some(s => Math.abs(s[channel] - mean) > mean * 0.3)) return null;
+  let left = 0, right = 0, sum = 0;
+  const x = samples.map(s => {
+    while (right < n && samples[right].t <= s.t + 0.75) sum += samples[right++][channel];
+    while (samples[left].t < s.t - 0.75) sum -= samples[left++][channel];
+    return s[channel] - sum / (right - left);
+  });
   const energy = x.reduce((sum, v) => sum + v * v, 0);
   const rms = Math.sqrt(energy / n);
   if (rms < 0.12 || rms > mean * 0.12 || x.some(v => Math.abs(v) > 5 * rms)) return null;
@@ -43,19 +51,28 @@ function peak(samples: PulseSample[], channel: 'green' | 'red') {
   return best;
 }
 
-export function estimatePulse(samples: PulseSample[]): number | null {
+type Analysis = { bpm: number } | { error: string };
+
+export function analyzePulse(samples: PulseSample[]): Analysis {
   if (!samples.length || samples.some((s, i) => i > 0 &&
-    (s.t <= samples[i - 1].t || s.t - samples[i - 1].t > 0.25))) return null;
+    (s.t <= samples[i - 1].t || s.t - samples[i - 1].t > 0.25))) return { error: 'Camera frames were interrupted. Keep this page visible.' };
   const rates: number[] = [];
   for (const start of [0, 10, 20]) {
     const part = samples.filter(s => s.t - samples[0].t >= start && s.t - samples[0].t < start + 10);
+    if (part.length < 120 || part[part.length - 1].t - part[0].t < 9.6) {
+      return { error: 'Too few camera frames. Close other camera apps or use the manual check.' };
+    }
     const green = peak(part, 'green');
     const red = peak(part, 'red');
-    if (green && red && Math.abs(green - red) > 5) return null;
+    if (green && red && Math.abs(green - red) > 5) {
+      return { error: 'The color signals disagreed. Rest your hand on a table and try again.' };
+    }
     const rate = green ?? red;
-    if (!rate) return null;
+    if (!rate) return { error: 'No clear pulse pattern. Use lighter pressure and steady lighting, or count manually.' };
     rates.push(rate);
   }
-  if (Math.max(...rates) - Math.min(...rates) > 8) return null;
-  return rates.sort((a, b) => a - b)[1];
+  if (Math.max(...rates) - Math.min(...rates) > 8) {
+    return { error: 'The three estimates varied too much. Verify your pulse manually.' };
+  }
+  return { bpm: rates.sort((a, b) => a - b)[1] };
 }

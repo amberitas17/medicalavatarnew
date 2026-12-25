@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimatePulse, fingertip } from '../src/services/cameraPulse.ts';
+import { analyzePulse, fingertip } from '../src/services/cameraPulse.ts';
+
+const estimatePulse = samples => analyzePulse(samples).bpm ?? null;
 
 function signal(bpm) {
   return Array.from({ length: 900 }, (_, i) => {
@@ -34,4 +36,19 @@ test('reject dim and uncovered frames', () => {
   assert.equal(frame(10, 3, 2), null);
   assert.equal(frame(120, 110, 90), null);
   assert.deepEqual(frame(210, 60, 35), { t: 1, red: 210, green: 60 });
+});
+
+test('recover a 15 fps signal during slow exposure drift', () => {
+  const gradual = signal(83).filter((_, i) => i % 2 === 0)
+    .map(s => ({ ...s, red: 255, green: s.green + 0.6 * s.t }));
+  assert.equal(estimatePulse(gradual), 83);
+  assert.equal(estimatePulse(gradual.map(s => ({ ...s, green: 60 + 0.6 * s.t }))), null);
+});
+
+test('distinguish poor capture from weak and conflicting signals', () => {
+  const normal = signal(80);
+  assert.match(analyzePulse(normal.filter((_, i) => i % 3 === 0)).error, /Too few/);
+  assert.match(analyzePulse(signal(0)).error, /No clear pulse/);
+  const other = signal(124);
+  assert.match(analyzePulse(normal.map((s, i) => ({ ...s, red: other[i].red }))).error, /disagreed/);
 });

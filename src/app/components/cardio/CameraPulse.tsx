@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { estimatePulse, fingertip, type PulseSample } from '../../../services/cameraPulse';
+import { analyzePulse, fingertip, type PulseSample } from '../../../services/cameraPulse';
 import { restingPulseAlert } from '../../../services/cardioIntelligence';
 
 const button = {
   padding: '12px 14px', borderRadius: 12, background: '#24599b',
   cursor: 'pointer', color: 'white', fontWeight: 700,
 };
-const retry = 'No reliable estimate. Try again in good light or use the manual check.';
+const position = 'Cover the active rear lens until the preview turns red. If you see the room, try another lens.';
 
 interface Props {
   age: number;
@@ -19,6 +19,7 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const [active, setActive] = useState(true);
   const [status, setStatus] = useState('Allow rear camera access to begin.');
+  const [light, setLight] = useState('');
   const [seconds, setSeconds] = useState(0);
   const [result, setResult] = useState<number | null>(null);
   const alert = result && restingPulseAlert(result, age);
@@ -34,12 +35,15 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
     let interval = 0;
     let previous = -1;
     const samples: PulseSample[] = [];
-    const timeout = window.setTimeout(() => finish(retry), 60000);
+    let frameId = 0;
+    let lastProblem = 'Camera did not deliver frames. Reopen this page in Safari or Chrome.';
+    let timeout = window.setTimeout(() => finish('Camera did not start. Check camera permissions and retry.'), 30000);
 
     function stop() {
       stopped = true;
       window.clearTimeout(timeout);
       window.clearInterval(interval);
+      if (frameId) player.cancelVideoFrameCallback?.(frameId);
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', hide);
       stream?.getTracks().forEach(track => track.stop());
@@ -52,32 +56,54 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
       setResult(bpm);
       setStatus(message);
     }
-    function hide() {
-      if (document.hidden) finish('Check interrupted. Keep this screen open and try again.');
+    function hide(event: Event) {
+      if (document.hidden || event.type === 'pagehide') finish('Check interrupted. Keep this screen open and try again.');
     }
-    function sample() {
-      if (stopped || !ctx || player.readyState < 2 || player.currentTime === previous) return;
-      previous = player.currentTime;
+    function sample(t: number) {
+      if (stopped || !ctx || player.readyState < 2 || previous === t) return;
+      previous = t;
       try {
-        ctx.drawImage(player, 0, 0, 32, 32);
-        const frame = fingertip(ctx.getImageData(0, 0, 32, 32).data, performance.now() / 1000);
-        if (!frame || (samples.length && frame.t - samples[samples.length - 1].t > 0.25)) {
+        // Use the center of the active lens to avoid shadowed corners.
+        const w = player.videoWidth, h = player.videoHeight;
+        ctx.drawImage(player, w / 4, h / 4, w / 2, h / 2, 0, 0, 32, 32);
+        const pixels = ctx.getImageData(0, 0, 32, 32).data;
+        const frame = fingertip(pixels, t);
+        const last = samples[samples.length - 1];
+        if (last && (t < last.t || t - last.t > 0.25)) {
           samples.length = 0;
           setSeconds(0);
-          setStatus('Cover the rear lens lightly with your fingertip. Keep still in good light.');
+          lastProblem = 'Capture was interrupted. Keep the lens covered and this screen open.';
+          setStatus(lastProblem);
+        }
+        if (!frame) {
+          // Drop isolated unusable frames. A sustained gap still resets the check.
+          if (!samples.length) {
+            lastProblem = pixels[0] < 55
+              ? 'The camera image is dark. Move to brighter light and press less firmly.'
+              : position;
+            setStatus(lastProblem);
+          }
           return;
         }
         samples.push(frame);
-        const elapsed = frame.t - samples[0].t;
-        setStatus(elapsed < 2 ? 'Hold still while the camera adjusts…' : 'Keep your finger still.');
+        const elapsed = t - samples[0].t;
+        lastProblem = 'Could not collect 30 continuous seconds. Keep the preview red and hold still.';
+        setStatus(elapsed < 2 ? 'Lens covered. Adjusting exposure…' : 'Lens covered. Keep still.');
         setSeconds(Math.max(0, Math.floor(elapsed - 2)));
         if (elapsed >= 32) {
-          const bpm = estimatePulse(samples.filter(s => s.t >= samples[0].t + 2));
-          finish(bpm ? 'Camera estimate' : retry, bpm);
+          const analysis = analyzePulse(samples.filter(s => s.t >= samples[0].t + 2));
+          if ('error' in analysis) finish(analysis.error);
+          else finish('Camera estimate', analysis.bpm);
         }
       } catch {
-        finish(retry);
+        finish('Unable to read camera frames. Reopen the link in your phone browser or count manually.');
       }
+    }
+    function nextFrame() {
+      frameId = player.requestVideoFrameCallback((_, metadata) => {
+        sample(metadata.mediaTime);
+        if (!stopped) nextFrame();
+      });
     }
     async function start() {
       if (!navigator.mediaDevices?.getUserMedia || !ctx) {
@@ -98,12 +124,18 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
         player.srcObject = media;
         await player.play();
         if (stopped) return;
-        if ((track.getCapabilities?.() as { torch?: boolean })?.torch) {
-          await track.applyConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] }).catch(() => {});
-        }
+        // Some browsers omit torch from capabilities even when constraints work.
+        try {
+          await track.applyConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] });
+        } catch { /* Ambient light can still work. */ }
         if (stopped) return;
-        setStatus('Lightly cover the rear camera lens with your fingertip.');
-        interval = window.setInterval(sample, 33);
+        const torch = (track.getSettings() as MediaTrackSettings & { torch?: boolean }).torch;
+        setLight(torch ? 'Flashlight on' : 'If the light is off, use bright ambient light');
+        setStatus(position);
+        window.clearTimeout(timeout);
+        timeout = window.setTimeout(() => finish(lastProblem), 60000);
+        if (typeof player.requestVideoFrameCallback === 'function') nextFrame();
+        else interval = window.setInterval(() => sample(player.currentTime), 33);
       } catch (error) {
         finish(error instanceof DOMException && error.name === 'NotAllowedError'
           ? 'Camera access denied. Allow access in browser settings or use the manual check.'
@@ -117,12 +149,22 @@ export function CameraPulse({ age, saving, onSave, close }: Props) {
   }, [active]);
 
   return <>
-    <video ref={video} muted playsInline aria-hidden="true" style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }} />
+    {active && <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10 }}>
+      <video ref={video} muted playsInline aria-label="Live rear camera preview"
+        style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: '50%', background: '#050c20' }} />
+      <div style={{ flex: 1 }}>Lens preview<br /><small>{light}</small></div>
+    </div>}
     <p role="status">{status} {result && <strong>· {result} bpm</strong>}</p>
     {active && <>
       <progress style={{ width: '100%' }} max={30} value={seconds} aria-label="Camera check progress" />
       <p>{seconds} / 30 seconds · Stop if the light feels hot.</p>
     </>}
+    {!active && !result && <button style={button} onClick={() => {
+      setSeconds(0);
+      setLight('');
+      setStatus('Starting camera…');
+      setActive(true);
+    }}>Try camera again</button>}
     {result && <>
       <p>Experimental estimate. Verify with a manual pulse count before saving. This cannot diagnose a condition.</p>
       {alert && <p role="alert" style={{ color: '#fecaca' }}>{alert.title}. {alert.message}</p>}

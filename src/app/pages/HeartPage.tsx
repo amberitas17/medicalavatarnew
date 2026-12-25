@@ -273,7 +273,7 @@ export function HeartPage() {
 
           {/* Header */}
           <div style={{ background: 'rgba(8,20,50,0.7)', backdropFilter: 'blur(20px)', borderBottom: '1px solid rgba(100,180,255,0.12)', padding: isMobile ? '16px 18px' : '18px 32px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', animation: 'fadeIn 0.4s ease' }}>
-            <div>
+            <div style={{ paddingLeft: isMobile ? 54 : 0 }}>
               <h1 style={{ color: '#e0f0ff', fontWeight: 800, fontSize: '22px', margin: 0, letterSpacing: '-0.3px' }}>Cardiovascular Monitor</h1>
               <p style={{ color: 'rgba(180,210,255,0.5)', fontSize: '13px', margin: '2px 0 0' }}>Logged readings · resting pulse checks</p>
             </div>
